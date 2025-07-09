@@ -1,5 +1,7 @@
 #![allow(unused_imports)]
-use std::{io::Write, net::TcpListener};
+use std::{io::{Read, Write}, net::TcpListener};
+
+use bytes::BufMut;
 
 fn main() {
     // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -13,7 +15,15 @@ fn main() {
         match stream {
             Ok(mut stream) => {
                 println!("accepted new connection");
-                stream.write_all(b"+PONG\r\n").unwrap();
+                let mut buf: Vec<u8> = Vec::new();
+                stream.read(&mut buf).unwrap();
+
+                let mut out_buf: Vec<u8> = Vec::new();
+                String::from_utf8(buf).unwrap().matches("PING").for_each(|_|{
+                    out_buf.extend_from_slice(b"+PONG\r\n");
+                });
+                
+                stream.write_all(&out_buf).unwrap();
             }
             Err(e) => {
                 println!("error: {}", e);
