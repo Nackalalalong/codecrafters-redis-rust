@@ -15,7 +15,7 @@ fn main() {
         match stream {
             Ok(mut stream) => {
                 println!("accepted new connection");
-                let mut buf: Vec<u8> = Vec::new();
+                let mut buf = [0; 512];
                 // stream.read(&mut buf).unwrap();
 
                 loop {
