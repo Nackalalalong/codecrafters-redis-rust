@@ -37,7 +37,7 @@ impl Prefix {
         match b {
             b'*' => Ok(Prefix::List),
             b'$' => Ok(Prefix::BulkString),
-            _ => Err(anyhow!("unknown prefix")),
+            e => Err(anyhow!("unknown prefix: {}", e)),
         }
     }
 }
@@ -65,19 +65,21 @@ fn get_content_info(buf: &[u8]) -> Result<(usize, usize)> {
 }
 
 fn parse_bytes(buf: &[u8]) -> Result<(DataType, usize)> {
+    println!("[parse bytes]: buf {:?}", String::from_utf8(buf.to_vec()).unwrap());
     let prefix = Prefix::from_byte(buf[0])?;
     match prefix {
         Prefix::List => {
             let mut datas = Vec::new();
-            let (_content_length, content_start_index) = get_content_info(buf)?;
+            let (_content_length, list_content_start_index) = get_content_info(buf)?;
             // prefix for first content
-            let mut prefix_index = content_start_index;
-
+            let mut prefix_index = list_content_start_index;
+            
             loop {
+                println!("[list]: prefix_index: {}", prefix_index);
                 let (data, next_prefix_index) = parse_bytes(&buf[prefix_index..])?;
                 datas.push(data);
-
-                prefix_index = next_prefix_index;
+                
+                prefix_index += next_prefix_index;
                 if prefix_index >= buf.len() {
                     break;
                 }
@@ -86,15 +88,20 @@ fn parse_bytes(buf: &[u8]) -> Result<(DataType, usize)> {
             Ok((DataType::List(datas), prefix_index))
         }
         Prefix::BulkString => {
+            println!("[bulk string]: {:?}", String::from_utf8(buf.to_vec()).unwrap());
             let (_content_length, content_start_index) = get_content_info(buf)?;
+            println!("[bulk string]: content_start_index: {}", content_start_index);
+            println!("[bulk string]: buf[content_start_index..]: {:?}", String::from_utf8(buf[content_start_index..].to_vec()).unwrap());
+            
             let mut content_end_index = content_start_index;
-            for (i, b) in buf[content_start_index..].iter().enumerate() {
-                if *b == b'\n' && buf[i - 1] == b'\r' {
+            for i in content_start_index..buf.len(){
+                if buf[i] == b'\n' && buf[i - 1] == b'\r' {
                     content_end_index = i - 2; // inclusive
                     break;
                 }
             }
-
+            
+            println!("[bulk string]: content_end_index: {}", content_end_index);
             let text = String::from_utf8(buf[content_start_index..=content_end_index].to_vec())?;
             let next_prefix_index = content_end_index + 3;
 
@@ -131,7 +138,9 @@ async fn process(mut stream: TcpStream) {
         if read_count == 0 {
             break;
         }
-        let (data, _) = parse_bytes(&buf).unwrap();
+        println!("accepted: {:?}", String::from_utf8(buf[..read_count].to_vec()).unwrap());
+        println!("accepted: {:?}", &buf[..read_count]);
+        let (data, _) = parse_bytes(&buf[..read_count]).unwrap();
         match data {
             DataType::List(datas) => {
                 let argument = &datas[1];
