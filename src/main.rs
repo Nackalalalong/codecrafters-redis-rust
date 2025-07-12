@@ -4,13 +4,20 @@ use std::{collections::HashMap, fmt, fs::OpenOptions, io::Write, sync::Arc};
 
 use anyhow::{anyhow, Result};
 use bytes::BufMut;
+use chrono::{DateTime, Duration, Utc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::Mutex,
 };
 
-type Store = Arc<Mutex<HashMap<String, DataType>>>;
+struct ExpirableData {
+    data: DataType,
+    inserted_at: DateTime<Utc>,
+    lifetime_ms: Option<u32>,
+}
+
+type Store = Arc<Mutex<HashMap<String, ExpirableData>>>;
 
 #[derive(Debug, Clone)]
 enum DataType {
@@ -137,15 +144,44 @@ async fn handle_command(args: &[DataType], store: &Store) -> Result<DataType> {
             let arg_1_str = get_argument_str(args, 1)?;
             let value = map
                 .get(arg_1_str)
-                .cloned()
+                .map(|ed| {
+                    // check expiration
+                    if let Some(lifetime_ms) = ed.lifetime_ms {
+                        // expired
+                        if ed.inserted_at + Duration::milliseconds(lifetime_ms.into()) < Utc::now()
+                        {
+                            return None;
+                        }
+                    }
+                    Some(ed.data.clone())
+                })
+                .flatten()
                 .unwrap_or_else(|| DataType::NullBulkString);
+
             Ok(value)
         }
         "set" => {
             let mut map = store.lock().await;
             let key = get_argument_str(args, 1)?;
             let value = get_argument(args, 2)?;
-            map.insert(key.to_owned(), value.clone());
+
+            let lifetime_ms: Option<u32> = if args.len() >= 4 {
+                if get_argument_str(args, 3)?.to_lowercase() == "px" {
+                    Some(get_argument_str(args, 4)?.parse::<u32>()?)
+                } else {
+                    return Err(anyhow!("invalid argument after value to be set"));
+                }
+            } else {
+                None
+            };
+
+            let expirable_data = ExpirableData {
+                data: value.clone(),
+                inserted_at: Utc::now(),
+                lifetime_ms,
+            };
+
+            map.insert(key.to_owned(), expirable_data);
 
             Ok(DataType::SimpleString("OK".to_owned()))
         }
