@@ -1,18 +1,22 @@
 #![allow(unused_imports)]
 
-use std::{fmt, fs::OpenOptions, io::Write};
+use std::{collections::HashMap, fmt, fs::OpenOptions, io::Write, sync::Arc};
 
 use anyhow::{anyhow, Result};
 use bytes::BufMut;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Mutex,
 };
+
+type Store = Arc<Mutex<HashMap<String, DataType>>>;
 
 #[derive(Debug, Clone)]
 enum DataType {
     List(Vec<DataType>),
     BulkString(String),
+    NullBulkString,
     SimpleString(String),
 }
 
@@ -25,6 +29,7 @@ impl DataType {
             DataType::BulkString(s) => {
                 write!(&mut buffer, "${}\r\n{}\r\n", s.len(), s)?;
             }
+            DataType::NullBulkString => write!(&mut buffer, "$-1\r\n")?,
             DataType::SimpleString(s) => {
                 write!(&mut buffer, "+{}\r\n", s)?;
             }
@@ -106,7 +111,18 @@ fn parse_bytes(buf: &[u8]) -> Result<(DataType, usize)> {
     }
 }
 
-fn handle_command(args: &[DataType]) -> Result<DataType> {
+fn get_argument<'a>(args: &'a [DataType], index: usize) -> Result<&'a DataType> {
+    args.get(index)
+        .ok_or_else(|| anyhow!("Missing argument at index {}", index))
+}
+
+fn get_argument_str(args: &[DataType], index: usize) -> Result<&str> {
+    let arg = get_argument(args, index)?;
+    arg.as_str()
+        .ok_or_else(|| anyhow!("can't convert arg to str"))
+}
+
+async fn handle_command(args: &[DataType], store: &Store) -> Result<DataType> {
     let command = args
         .get(0)
         .and_then(|d| d.as_str())
@@ -114,8 +130,25 @@ fn handle_command(args: &[DataType]) -> Result<DataType> {
         .to_lowercase();
 
     match command.as_str() {
-        "echo" => Ok(args.get(1).cloned().ok_or_else(|| anyhow!("Missing argument"))?),
+        "echo" => Ok(get_argument(args, 1)?.clone()),
         "ping" => Ok(DataType::SimpleString("PONG".to_string())),
+        "get" => {
+            let map = store.lock().await;
+            let arg_1_str = get_argument_str(args, 1)?;
+            let value = map
+                .get(arg_1_str)
+                .cloned()
+                .unwrap_or_else(|| DataType::NullBulkString);
+            Ok(value)
+        }
+        "set" => {
+            let mut map = store.lock().await;
+            let key = get_argument_str(args, 1)?;
+            let value = get_argument(args, 2)?;
+            map.insert(key.to_owned(), value.clone());
+
+            Ok(DataType::SimpleString("OK".to_owned()))
+        }
         _ => Err(anyhow!("Unknown command: {}", command)),
     }
 }
@@ -125,17 +158,20 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
     println!("Listening on 127.0.0.1:6379");
 
+    let store: Store = Arc::new(Mutex::new(HashMap::new()));
+
     loop {
         let (socket, _) = listener.accept().await?;
+        let store_clone = Arc::clone(&store);
         tokio::spawn(async move {
-            if let Err(e) = process(socket).await {
+            if let Err(e) = process(socket, store_clone).await {
                 eprintln!("Connection error: {:?}", e);
             }
         });
     }
 }
 
-async fn process(mut stream: TcpStream) -> Result<()> {
+async fn process(mut stream: TcpStream, store: Store) -> Result<()> {
     let mut buf = [0; 512];
 
     loop {
@@ -149,7 +185,8 @@ async fn process(mut stream: TcpStream) -> Result<()> {
 
         let (data, _) = parse_bytes(input)?;
         if let DataType::List(items) = data {
-            let response = handle_command(&items)?;
+            let response = handle_command(&items, &store).await?;
+            println!("Returning: {:?}", response);
             let bytes = response.to_resp_bytes()?;
             stream.write_all(&bytes).await?;
         }
