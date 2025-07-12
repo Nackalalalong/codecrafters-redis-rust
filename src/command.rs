@@ -1,15 +1,21 @@
+use std::sync::Arc;
+
 use anyhow::{anyhow, Result};
 use chrono::{Duration, Utc};
 
-use crate::spec::{DataType, ExpirableData, Prefix, Store};
+use crate::{
+    config::Config,
+    spec::{DataType, ExpirableData, Prefix, Store},
+};
 
 pub struct CommandHandler {
     store: Store,
+    config: Arc<Config>,
 }
 
 impl CommandHandler {
-    pub fn new(store: Store) -> Self {
-        CommandHandler { store }
+    pub fn new(store: Store, config: Arc<Config>) -> Self {
+        CommandHandler { store, config }
     }
 
     fn get_content_info(buf: &[u8]) -> Result<(usize, usize)> {
@@ -103,6 +109,24 @@ impl CommandHandler {
                     .unwrap_or_else(|| DataType::NullBulkString);
 
                 Ok(value)
+            }
+            "config" => {
+                let arg_1_str = Self::get_argument_str(args, 1)?;
+                match arg_1_str.to_lowercase().as_str() {
+                    "get" => {
+                        let arg_2_str = Self::get_argument_str(args, 2)?;
+                        let field_value = self
+                            .config
+                            .get_field_value(arg_2_str)
+                            .ok_or_else(|| anyhow!("invalid config field: {}", arg_2_str))?;
+
+                        Ok(DataType::List(vec![
+                            DataType::BulkString(arg_2_str.to_owned()),
+                            DataType::BulkString(field_value.to_string()),
+                        ]))
+                    }
+                    other => Err(anyhow!("unsupported config subcommand: {}", other)),
+                }
             }
             "set" => {
                 let mut map = self.store.lock().await;

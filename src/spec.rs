@@ -25,7 +25,12 @@ impl DataType {
         let mut buffer = Vec::new();
 
         match self {
-            DataType::List(_) => todo!(),
+            DataType::List(datas) => {
+                write!(&mut buffer, "*{}\r\n", datas.len())?;
+                for data in datas.iter() {
+                    buffer.extend_from_slice(&data.to_resp_bytes()?);
+                }
+            }
             DataType::BulkString(s) => {
                 write!(&mut buffer, "${}\r\n{}\r\n", s.len(), s)?;
             }
