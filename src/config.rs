@@ -6,10 +6,10 @@ use std::{
 
 #[derive(Parser, Debug)]
 pub struct Config {
-    #[arg(long, value_parser = absolute_path)]
+    #[arg(long, value_parser = absolute_path, default_value = "/tmp/redis-data")]
     pub dir: PathBuf,
 
-    #[arg(long, value_parser = absolute_path)]
+    #[arg(long, value_parser = absolute_path, default_value = "dump.rdb")]
     pub dbfilename: PathBuf,
 }
 
