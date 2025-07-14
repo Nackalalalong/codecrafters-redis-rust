@@ -12,7 +12,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use crate::{command::CommandHandler, config::Config, spec::{Store, StoreLock}};
+use crate::{command::CommandHandler, config::Config, spec::store::{Store, StoreLock}};
 
 #[tokio::main]
 async fn main() -> Result<()> {

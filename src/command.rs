@@ -4,8 +4,7 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::{
-    config::Config,
-    spec::{DataType, Prefix, StoreLock},
+    config::Config, spec::{datatype::{DataType, Prefix}, store::StoreLock},
 };
 
 pub struct CommandHandler {
