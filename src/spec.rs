@@ -4,13 +4,49 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
-pub struct ExpirableData {
-    pub data: DataType,
-    pub inserted_at: DateTime<Utc>,
-    pub lifetime_ms: Option<u32>,
+use crate::config::Config;
+
+pub type StoreLock = Arc<Mutex<Store>>;
+pub type DataStore = HashMap<String, DataType>;
+pub type ExpireStore = HashMap<String, DateTime<Utc>>;
+
+#[derive(Default, Debug)]
+pub struct Store {
+    pub data_store: DataStore,
+    pub expire_store: ExpireStore,
 }
 
-pub type Store = Arc<Mutex<HashMap<String, ExpirableData>>>;
+impl Store {
+    pub fn from_config(_config: &Config) -> Self {
+        Store::default()
+    }
+
+    pub fn get(&self, key: &str) -> DataType {
+        if let Some(data) = self.data_store.get(key) {
+            if let Some(expiration) = self.expire_store.get(key) {
+                if Utc::now() > *expiration {
+                    return DataType::NullBulkString;
+                }
+            }
+
+            return data.clone();
+        }
+
+        DataType::NullBulkString
+    }
+
+    pub fn set(&mut self, key: &str, value: DataType, expiration: Option<DateTime<Utc>>) {
+        self.data_store.insert(key.to_owned(), value);
+        match expiration {
+            Some(exp) => {
+                self.expire_store.insert(key.to_owned(), exp);
+            }
+            None => {
+                self.expire_store.remove(key);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum DataType {

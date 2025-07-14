@@ -2,7 +2,7 @@ mod command;
 mod config;
 mod spec;
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Parser;
@@ -12,32 +12,32 @@ use tokio::{
     sync::Mutex,
 };
 
-use crate::{command::CommandHandler, config::Config, spec::Store};
+use crate::{command::CommandHandler, config::Config, spec::{Store, StoreLock}};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = Arc::new(Config::parse());
+    let config_lock = Arc::new(Config::parse());
 
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
     println!("Listening on 127.0.0.1:6379");
 
-    let store: Store = Arc::new(Mutex::new(HashMap::new()));
+    let store_lock= Arc::new(Mutex::new(Store::from_config(&config_lock)));
 
     loop {
         let (socket, _) = listener.accept().await?;
-        let store_clone = Arc::clone(&store);
-        let config_clone = Arc::clone(&config);
+        let store_lock_clone = Arc::clone(&store_lock);
+        let config_lock_clone = Arc::clone(&config_lock);
         tokio::spawn(async move {
-            if let Err(e) = process(socket, store_clone, config_clone).await {
+            if let Err(e) = process(socket, store_lock_clone, config_lock_clone).await {
                 eprintln!("Connection error: {:?}", e);
             }
         });
     }
 }
 
-async fn process(mut stream: TcpStream, store: Store, config: Arc<Config>) -> Result<()> {
+async fn process(mut stream: TcpStream, store_lock: StoreLock, config_lock: Arc<Config>) -> Result<()> {
     let mut buf = [0; 512];
-    let command_handler = CommandHandler::new(store, config);
+    let command_handler = CommandHandler::new(store_lock, config_lock);
 
     loop {
         let read_bytes = stream.read(&mut buf).await?;

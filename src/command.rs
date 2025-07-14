@@ -1,21 +1,21 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use crate::{
     config::Config,
-    spec::{DataType, ExpirableData, Prefix, Store},
+    spec::{DataType, Prefix, StoreLock},
 };
 
 pub struct CommandHandler {
-    store: Store,
+    store_lock: StoreLock,
     config: Arc<Config>,
 }
 
 impl CommandHandler {
-    pub fn new(store: Store, config: Arc<Config>) -> Self {
-        CommandHandler { store, config }
+    pub fn new(store_lock: StoreLock, config: Arc<Config>) -> Self {
+        CommandHandler { store_lock, config }
     }
 
     fn get_content_info(buf: &[u8]) -> Result<(usize, usize)> {
@@ -89,26 +89,10 @@ impl CommandHandler {
             "echo" => Ok(Self::get_argument(args, 1)?.clone()),
             "ping" => Ok(DataType::SimpleString("PONG".to_string())),
             "get" => {
-                let map = self.store.lock().await;
+                let store_guard = self.store_lock.lock().await;
                 let arg_1_str = Self::get_argument_str(args, 1)?;
-                let value = map
-                    .get(arg_1_str)
-                    .map(|ed| {
-                        // check expiration
-                        if let Some(lifetime_ms) = ed.lifetime_ms {
-                            // expired
-                            if ed.inserted_at + Duration::milliseconds(lifetime_ms.into())
-                                < Utc::now()
-                            {
-                                return None;
-                            }
-                        }
-                        Some(ed.data.clone())
-                    })
-                    .flatten()
-                    .unwrap_or_else(|| DataType::NullBulkString);
 
-                Ok(value)
+                Ok(store_guard.get(arg_1_str))
             }
             "config" => {
                 let arg_1_str = Self::get_argument_str(args, 1)?;
@@ -129,13 +113,13 @@ impl CommandHandler {
                 }
             }
             "set" => {
-                let mut map = self.store.lock().await;
                 let key = Self::get_argument_str(args, 1)?;
                 let value = Self::get_argument(args, 2)?;
 
-                let lifetime_ms: Option<u32> = if args.len() >= 4 {
+                let expiration: Option<DateTime<Utc>> = if args.len() >= 4 {
                     if Self::get_argument_str(args, 3)?.to_lowercase() == "px" {
-                        Some(Self::get_argument_str(args, 4)?.parse::<u32>()?)
+                        let lifetime_ms = Self::get_argument_str(args, 4)?.parse::<u32>()?;
+                        Some(Utc::now() + Duration::milliseconds(lifetime_ms.into()))
                     } else {
                         return Err(anyhow!("invalid argument after value to be set"));
                     }
@@ -143,13 +127,8 @@ impl CommandHandler {
                     None
                 };
 
-                let expirable_data = ExpirableData {
-                    data: value.clone(),
-                    inserted_at: Utc::now(),
-                    lifetime_ms,
-                };
-
-                map.insert(key.to_owned(), expirable_data);
+                let mut store_guard = self.store_lock.lock().await;
+                store_guard.set(key, value.clone(), expiration);
 
                 Ok(DataType::SimpleString("OK".to_owned()))
             }
