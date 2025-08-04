@@ -1,20 +1,18 @@
-use std::sync::Arc;
-
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::{
-    config::Config, spec::{datatype::{DataType, Prefix}, store::StoreLock},
+    config::Config, spec::{datatype::{DataType, Prefix}, store::Store},
 };
 
 pub struct CommandHandler {
-    store_lock: StoreLock,
-    config: Arc<Config>,
+    store: Store,
+    config: Config,
 }
 
 impl CommandHandler {
-    pub fn new(store_lock: StoreLock, config: Arc<Config>) -> Self {
-        CommandHandler { store_lock, config }
+    pub fn new(store: Store, config: Config) -> Self {
+        CommandHandler { store, config }
     }
 
     fn get_content_info(buf: &[u8]) -> Result<(usize, usize)> {
@@ -66,7 +64,7 @@ impl CommandHandler {
         }
     }
 
-    fn get_argument<'a>(args: &'a [DataType], index: usize) -> Result<&'a DataType> {
+    fn get_argument<'b>(args: &'b [DataType], index: usize) -> Result<&'b DataType> {
         args.get(index)
             .ok_or_else(|| anyhow!("Missing argument at index {}", index))
     }
@@ -77,7 +75,7 @@ impl CommandHandler {
             .ok_or_else(|| anyhow!("can't convert arg to str"))
     }
 
-    async fn handle_command(&self, args: &[DataType]) -> Result<DataType> {
+    fn handle_command(&mut self, args: &[DataType]) -> Result<DataType> {
         let command = args
             .get(0)
             .and_then(|d| d.as_str())
@@ -88,10 +86,9 @@ impl CommandHandler {
             "echo" => Ok(Self::get_argument(args, 1)?.clone()),
             "ping" => Ok(DataType::SimpleString("PONG".to_string())),
             "get" => {
-                let store_guard = self.store_lock.lock().await;
                 let arg_1_str = Self::get_argument_str(args, 1)?;
 
-                Ok(store_guard.get(arg_1_str))
+                Ok(self.store.get(arg_1_str))
             }
             "config" => {
                 let arg_1_str = Self::get_argument_str(args, 1)?;
@@ -126,8 +123,7 @@ impl CommandHandler {
                     None
                 };
 
-                let mut store_guard = self.store_lock.lock().await;
-                store_guard.set(key, value.clone(), expiration);
+                self.store.set(key, value.clone(), expiration);
 
                 Ok(DataType::SimpleString("OK".to_owned()))
             }
@@ -135,10 +131,10 @@ impl CommandHandler {
         }
     }
 
-    pub async fn handle_input_bytes(&self, input: &[u8]) -> Result<Option<DataType>> {
+    pub fn handle_input_bytes(&mut self, input: &[u8]) -> Result<Option<DataType>> {
         let (data, _) = Self::parse_bytes(input)?;
         if let DataType::List(items) = data {
-            let response = self.handle_command(&items).await?;
+            let response = self.handle_command(&items)?;
 
             return Ok(Some(response));
         }

@@ -2,42 +2,58 @@ mod command;
 mod config;
 mod spec;
 
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
 use clap::Parser;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::Mutex,
+    task::{self, LocalSet},
 };
 
-use crate::{command::CommandHandler, config::Config, spec::store::{Store, StoreLock}};
+use crate::{command::CommandHandler, config::Config, spec::store::Store};
 
-#[tokio::main]
+pub type CommandHandlerRc = Rc<RefCell<CommandHandler>>;
+
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let config_lock = Arc::new(Config::parse());
+    let config = Config::parse();
 
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
     println!("Listening on 127.0.0.1:6379");
 
-    let store_lock= Arc::new(Mutex::new(Store::from_config(&config_lock)));
+    let store = Store::from_config(&config);
 
-    loop {
-        let (socket, _) = listener.accept().await?;
-        let store_lock_clone = Arc::clone(&store_lock);
-        let config_lock_clone = Arc::clone(&config_lock);
-        tokio::spawn(async move {
-            if let Err(e) = process(socket, store_lock_clone, config_lock_clone).await {
-                eprintln!("Connection error: {:?}", e);
+    let command_handler_rc = Rc::new(RefCell::new(CommandHandler::new(store, config)));
+
+    let local = LocalSet::new();
+
+    local.spawn_local(async move {
+        loop {
+            match listener.accept().await {
+                Ok((socket, _)) => {
+                    let handler_clone = command_handler_rc.clone();
+                    task::spawn_local(async move {
+                        if let Err(e) = process(socket, handler_clone).await {
+                            eprintln!("Connection error: {:?}", e);
+                        }
+                    });
+                }
+                Err(e) => {
+                    eprintln!("Listener error: {:?}", e);
+                }
             }
-        });
-    }
+        }
+    });
+
+    local.await;
+
+    Ok(())
 }
 
-async fn process(mut stream: TcpStream, store_lock: StoreLock, config_lock: Arc<Config>) -> Result<()> {
+async fn process(mut stream: TcpStream, command_handler_rc: CommandHandlerRc) -> Result<()> {
     let mut buf = [0; 512];
-    let command_handler = CommandHandler::new(store_lock, config_lock);
 
     loop {
         let read_bytes = stream.read(&mut buf).await?;
@@ -48,7 +64,9 @@ async fn process(mut stream: TcpStream, store_lock: StoreLock, config_lock: Arc<
         let input = &buf[..read_bytes];
         println!("Received: {:?}", String::from_utf8_lossy(input));
 
-        let response = command_handler.handle_input_bytes(input).await?;
+        let mut command_handler = command_handler_rc.borrow_mut();
+
+        let response = command_handler.handle_input_bytes(input)?;
         if let Some(content) = response {
             println!("Returning: {:?}", content);
             let bytes = content.to_resp_bytes()?;

@@ -1,11 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap};
 
 use chrono::{DateTime, Utc};
-use tokio::sync::Mutex;
 
 use crate::{config::Config, spec::datatype::DataType};
 
-pub type StoreLock = Arc<Mutex<Store>>;
 pub type DataStore = HashMap<String, DataType>;
 pub type ExpireStore = HashMap<String, DateTime<Utc>>;
 
